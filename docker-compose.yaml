@@ -1,0 +1,20 @@
+# docker-compose.yml
+version: "3.8"
+
+services:
+  app:
+    image: gold-price:latest   # 例: myrepo/myapp:latest
+    container_name: gold-price
+    ports:
+      - "8001:3000"                   # 宿主机:容器
+    restart: always                   # 异常重启 & 系统重启后自动拉起
+    # 可选: 若镜像需要环境变量，取消下面注释
+    # environment:
+    #   NODE_ENV: production
+    # 可选: 健康检查（镜像若有 /health 或根路径可用）
+    # healthcheck:
+    #   test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+    #   interval: 30s
+    #   timeout: 5s
+    #   retries: 3
+    #   start_period: 10s
