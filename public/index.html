@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>实时国际金价与人民币汇率</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      background: #f3f4f6;
+      color: #111827;
+    }
+    .page {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 32px 24px 48px;
+    }
+    h1 {
+      margin: 0 0 24px;
+      font-size: 2rem;
+      color: #0f172a;
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 20px;
+    }
+    .card {
+      background: white;
+      border-radius: 16px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+      padding: 20px 24px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .card h2 {
+      margin-top: 0;
+      margin-bottom: 12px;
+      font-size: 1.2rem;
+      color: #1e293b;
+    }
+    .metric {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 16px;
+    }
+    .metric-label {
+      font-size: 0.9rem;
+      color: #64748b;
+    }
+    .metric-value {
+      font-size: 1.6rem;
+      font-weight: 600;
+      color: #0f172a;
+    }
+    .metric-sub {
+      font-size: 0.85rem;
+      color: #6b7280;
+    }
+    .status {
+      margin-top: 24px;
+      font-size: 0.85rem;
+      color: #475569;
+    }
+    .error {
+      color: #dc2626;
+    }
+    @media (max-width: 600px) {
+      .page {
+        padding: 20px 16px 32px;
+      }
+      h1 {
+        font-size: 1.6rem;
+      }
+      .card {
+        padding: 16px 18px;
+      }
+      .metric-value {
+        font-size: 1.4rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>实时国际金价与人民币汇率</h1>
+    <div class="cards">
+      <section class="card">
+        <h2>黄金行情</h2>
+        <div class="metric">
+          <div class="metric-label">美元计价（每盎司）</div>
+          <div class="metric-value" id="usdPerOunce">--</div>
+          <div class="metric-sub" id="usdPerGram">--</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">涨跌</div>
+          <div class="metric-value" id="usdChange">--</div>
+          <div class="metric-sub" id="usdChangePercent">--</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">上次收盘价（美元/盎司）</div>
+          <div class="metric-value" id="previousClose">--</div>
+        </div>
+        <div class="metric-sub" id="goldUpdated">最后更新时间：--</div>
+      </section>
+
+      <section class="card">
+        <h2>汇率（美元兑人民币）</h2>
+        <div class="metric">
+          <div class="metric-label">在岸 CNY</div>
+          <div class="metric-value" id="usdToCny">--</div>
+          <div class="metric-sub" id="usdToCnyTime">--</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">离岸 CNH</div>
+          <div class="metric-value" id="usdToCnh">--</div>
+          <div class="metric-sub" id="usdToCnhTime">--</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>人民币计价</h2>
+        <div class="metric">
+          <div class="metric-label">在岸人民币金价（每克）</div>
+          <div class="metric-value" id="cnyPerGram">--</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">在岸人民币金价（每盎司）</div>
+          <div class="metric-value" id="cnyPerOunce">--</div>
+        </div>
+        <div class="metric-sub">换算标准：1 盎司 = 31.1034768 克</div>
+      </section>
+    </div>
+
+    <div class="status" id="status">正在加载实时数据…</div>
+    <div class="status">
+      数据源：<span id="goldSource">--</span>，<span id="fxSource">--</span>
+    </div>
+  </div>
+
+  <script>
+    const formatNumber = (value, options = {}) => {
+      if (typeof value !== 'number' || Number.isNaN(value)) return '--';
+      const formatter = new Intl.NumberFormat('zh-CN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+        ...options,
+      });
+      return formatter.format(value);
+    };
+
+    const formatChange = (value) => {
+      if (typeof value !== 'number' || Number.isNaN(value)) return '--';
+      const symbol = value > 0 ? '+' : '';
+      return `${symbol}${formatNumber(value)}`;
+    };
+
+    const formatPercent = (value) => {
+      if (typeof value !== 'number' || Number.isNaN(value)) return '--';
+      const symbol = value > 0 ? '+' : '';
+      return `${symbol}${formatNumber(value, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+    };
+
+    const formatTimestamp = (value) => {
+      if (!value) return '--';
+      const date = new Date(value.includes(' ') && !value.endsWith('Z') ? `${value} UTC` : value);
+      if (Number.isNaN(date.valueOf())) return value;
+      return date.toLocaleString('zh-CN', { hour12: false });
+    };
+
+    async function loadMarketData() {
+      const statusEl = document.getElementById('status');
+      try {
+        statusEl.textContent = '正在加载实时数据…';
+        const response = await fetch('/api/market-data');
+        if (!response.ok) {
+          throw new Error(`加载失败，服务器返回 ${response.status}`);
+        }
+        const data = await response.json();
+
+        document.getElementById('usdPerOunce').textContent = formatNumber(data?.gold?.usdPerOunce);
+        document.getElementById('usdPerGram').textContent = `折合美元每克：${formatNumber(data?.computed?.usdPerGram)}`;
+        document.getElementById('usdChange').textContent = formatChange(data?.gold?.changeUsd);
+        document.getElementById('usdChangePercent').textContent = formatPercent(data?.gold?.changePercent);
+        document.getElementById('previousClose').textContent = formatNumber(data?.gold?.previousClose);
+        document.getElementById('goldUpdated').textContent = `黄金行情更新时间：${formatTimestamp(data?.gold?.lastUpdated)}`;
+
+        document.getElementById('usdToCny').textContent = formatNumber(data?.fx?.usdToCny, { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+        document.getElementById('usdToCnh').textContent = formatNumber(data?.fx?.usdToCnh, { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+        document.getElementById('usdToCnyTime').textContent = `更新时间：${formatTimestamp(data?.fx?.usdToCnyTimestamp)}`;
+        document.getElementById('usdToCnhTime').textContent = `更新时间：${formatTimestamp(data?.fx?.usdToCnhTimestamp)}`;
+
+        document.getElementById('cnyPerGram').textContent = formatNumber(data?.computed?.cnyPerGram);
+        document.getElementById('cnyPerOunce').textContent = formatNumber(data?.computed?.cnyPerOunce);
+
+        document.getElementById('goldSource').textContent = data?.gold?.source ?? '--';
+        document.getElementById('fxSource').textContent = data?.fx?.source ?? '--';
+
+        const fetchedAt = formatTimestamp(data?.fetchedAt);
+        statusEl.textContent = `最新数据时间：${fetchedAt}`;
+        statusEl.classList.remove('error');
+      } catch (error) {
+        console.error(error);
+        statusEl.textContent = `数据获取失败：${error.message}`;
+        statusEl.classList.add('error');
+      }
+    }
+
+    loadMarketData();
+    setInterval(loadMarketData, 60_000);
+  </script>
+</body>
+</html>
+
