@@ -3,13 +3,13 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./deploy.sh --host <ip> --remote-dir <path> [options]
+Usage: ./deploy.sh [options]
 
 Options:
-  --host <ip>            Server IP or hostname (required)
-  --user <name>          SSH username (default: current user)
-  --port <port>          SSH port (default: 22)
-  --remote-dir <path>    Remote app directory (required)
+  --host <ip>            Server IP or hostname (default: from .env)
+  --user <name>          SSH username (default: from .env or current user)
+  --port <port>          SSH port (default: from .env or 22)
+  --remote-dir <path>    Remote app directory (default: from .env)
   --image <name:tag>     Docker image tag (default: gold-price:latest)
   --compose <file>       Compose file (default: docker-compose.yaml)
   --env <file>           Env file to upload (default: .env if exists)
@@ -19,10 +19,18 @@ Options:
 EOF
 }
 
-HOST=""
-USER="$(whoami)"
-PORT="22"
-REMOTE_DIR=""
+# Source .env for defaults if it exists
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "$SCRIPT_DIR/.env" ]]; then
+  set -a
+  source "$SCRIPT_DIR/.env"
+  set +a
+fi
+
+HOST="${DEPLOY_HOST:-}"
+USER="${DEPLOY_USER:-$(whoami)}"
+PORT="${DEPLOY_PORT:-22}"
+REMOTE_DIR="${DEPLOY_REMOTE_DIR:-}"
 IMAGE="gold-price:latest"
 COMPOSE_FILE="docker-compose.yaml"
 ENV_FILE=""
@@ -85,18 +93,17 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$HOST" ]]; then
-  echo "Missing --host"
+  echo "Missing --host (set DEPLOY_HOST in .env or pass --host)"
   usage
   exit 1
 fi
 
 if [[ -z "$REMOTE_DIR" ]]; then
-  echo "Missing --remote-dir"
+  echo "Missing --remote-dir (set DEPLOY_REMOTE_DIR in .env or pass --remote-dir)"
   usage
   exit 1
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_PATH="$SCRIPT_DIR/$COMPOSE_FILE"
 
 if [[ ! -f "$COMPOSE_PATH" ]]; then
