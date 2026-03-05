@@ -3,7 +3,6 @@ name: Deploy static page to GitHub Pages
 on:
   push:
     branches:
-      - single-page
       - main
   workflow_dispatch:
 
