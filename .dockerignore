@@ -1,9 +1,0 @@
-node_modules
-Dockerfile
-.dockerignore
-.sisyphus
-.git
-.gitignore
-*.md
-tsconfig.json
-src/__tests__

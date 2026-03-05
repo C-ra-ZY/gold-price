@@ -144,6 +144,18 @@
   </div>
 
   <script>
+    const OUNCE_TO_GRAM = 31.1034768;
+    const REQUEST_TIMEOUT_MS = 8_000;
+    const CACHE_KEY = 'marketDataCacheV1';
+    const CACHE_MAX_AGE_MS = 5 * 60_000;
+
+    const GOLD_PRIMARY_URL = 'https://proxy.kitco.com/getPM?symbol=AU&currency=USD';
+    const GOLD_FALLBACK_URL = 'https://api.gold-api.com/price/XAU';
+
+    const FX_PRIMARY_URL = 'https://open.er-api.com/v6/latest/USD';
+    const FX_FALLBACK_URL = 'https://api.exchangerate.fun/latest?base=USD';
+    const FX_CDN_URL = 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json';
+
     const formatNumber = (value, options = {}) => {
       if (typeof value !== 'number' || Number.isNaN(value)) return '--';
       const formatter = new Intl.NumberFormat('zh-CN', {
@@ -167,45 +179,239 @@
     };
 
     const formatTimestamp = (value) => {
-      if (!value) return '--';
-      const date = new Date(value.includes(' ') && !value.endsWith('Z') ? `${value} UTC` : value);
-      if (Number.isNaN(date.valueOf())) return value;
+      if (!value && value !== 0) return '--';
+      let date = null;
+
+      if (typeof value === 'number') {
+        const millis = value < 1_000_000_000_000 ? value * 1000 : value;
+        date = new Date(millis);
+      } else if (typeof value === 'string') {
+        date = new Date(value.includes(' ') && !value.endsWith('Z') ? `${value} UTC` : value);
+      } else {
+        date = new Date(value);
+      }
+
+      if (Number.isNaN(date.valueOf())) return String(value);
       return date.toLocaleString('zh-CN', { hour12: false });
     };
 
+    async function fetchWithTimeout(url, parseAs = 'json') {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+      try {
+        const response = await fetch(url, {
+          method: 'GET',
+          mode: 'cors',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error(`请求失败 [${response.status}] ${url}`);
+        }
+
+        if (parseAs === 'text') {
+          return await response.text();
+        }
+        return await response.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function fetchGoldPrimary() {
+      const text = await fetchWithTimeout(GOLD_PRIMARY_URL, 'text');
+      const fields = text.trim().split(',');
+      const mid = Number.parseFloat(fields[6] ?? '');
+      const change = Number.parseFloat(fields[7] ?? '');
+      const changePercent = Number.parseFloat(fields[8] ?? '');
+
+      if (!Number.isFinite(mid) || mid <= 0) {
+        throw new Error('主黄金源返回无效价格');
+      }
+
+      return {
+        usdPerOunce: mid,
+        lastUpdated: fields[3] ?? null,
+        changeUsd: Number.isFinite(change) ? change : null,
+        changePercent: Number.isFinite(changePercent) ? changePercent : null,
+        previousClose: Number.isFinite(change) ? mid - change : null,
+        source: GOLD_PRIMARY_URL,
+      };
+    }
+
+    async function fetchGoldFallback() {
+      const data = await fetchWithTimeout(GOLD_FALLBACK_URL, 'json');
+      const price = Number(data?.price);
+      if (!Number.isFinite(price) || price <= 0) {
+        throw new Error('备用黄金源返回无效价格');
+      }
+
+      return {
+        usdPerOunce: price,
+        lastUpdated: data?.updatedAt ?? null,
+        changeUsd: null,
+        changePercent: null,
+        previousClose: null,
+        source: GOLD_FALLBACK_URL,
+      };
+    }
+
+    async function fetchGoldData() {
+      try {
+        return await fetchGoldPrimary();
+      } catch (primaryError) {
+        console.warn('[gold] 主源失败，尝试备用源', primaryError);
+        return await fetchGoldFallback();
+      }
+    }
+
+    function normalizeFxPayload(payload, sourceUrl, tsHint) {
+      const rates = payload?.rates ?? payload?.usd ?? null;
+      const usdToCny = Number(rates?.CNY ?? rates?.cny);
+      const usdToCnh = Number(rates?.CNH ?? rates?.cnh);
+
+      if (!Number.isFinite(usdToCny) || !Number.isFinite(usdToCnh)) {
+        throw new Error('汇率数据缺少 CNY/CNH');
+      }
+
+      return {
+        usdToCny,
+        usdToCnyTimestamp: tsHint ?? payload?.time_last_update_utc ?? payload?.date ?? null,
+        usdToCnh,
+        usdToCnhTimestamp: tsHint ?? payload?.time_last_update_utc ?? payload?.date ?? null,
+        source: sourceUrl,
+      };
+    }
+
+    async function fetchFxPrimary() {
+      const data = await fetchWithTimeout(FX_PRIMARY_URL, 'json');
+      return normalizeFxPayload(data, FX_PRIMARY_URL, data?.time_last_update_utc ?? null);
+    }
+
+    async function fetchFxFallback() {
+      const data = await fetchWithTimeout(FX_FALLBACK_URL, 'json');
+      return normalizeFxPayload(data, FX_FALLBACK_URL, data?.timestamp ? data.timestamp : null);
+    }
+
+    async function fetchFxCdnFallback() {
+      const data = await fetchWithTimeout(FX_CDN_URL, 'json');
+      return normalizeFxPayload(data, FX_CDN_URL, data?.date ?? null);
+    }
+
+    async function fetchFxData() {
+      try {
+        return await fetchFxPrimary();
+      } catch (primaryError) {
+        console.warn('[fx] 主源失败，尝试备用源', primaryError);
+      }
+
+      try {
+        return await fetchFxFallback();
+      } catch (fallbackError) {
+        console.warn('[fx] 备用源失败，尝试 CDN 源', fallbackError);
+      }
+
+      return await fetchFxCdnFallback();
+    }
+
+    async function fetchMarketDataInBrowser() {
+      const [gold, fx] = await Promise.all([fetchGoldData(), fetchFxData()]);
+
+      const usdPerGram = gold.usdPerOunce / OUNCE_TO_GRAM;
+      const cnyPerGram = usdPerGram * fx.usdToCny;
+      const cnyPerOunce = gold.usdPerOunce * fx.usdToCny;
+
+      return {
+        gold,
+        fx,
+        computed: {
+          cnyPerGram,
+          gramsPerOunce: OUNCE_TO_GRAM,
+          usdPerGram,
+          cnyPerOunce,
+        },
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+
+    function saveCache(data) {
+      try {
+        localStorage.setItem(
+          CACHE_KEY,
+          JSON.stringify({
+            savedAt: Date.now(),
+            data,
+          }),
+        );
+      } catch (error) {
+        console.warn('[cache] 保存失败', error);
+      }
+    }
+
+    function readCache() {
+      try {
+        const raw = localStorage.getItem(CACHE_KEY);
+        if (!raw) return null;
+        const payload = JSON.parse(raw);
+        const age = Date.now() - Number(payload?.savedAt ?? 0);
+        if (!payload?.data || !Number.isFinite(age) || age > CACHE_MAX_AGE_MS) {
+          return null;
+        }
+        return payload.data;
+      } catch (error) {
+        console.warn('[cache] 读取失败', error);
+        return null;
+      }
+    }
+
+    function renderData(data) {
+      document.getElementById('usdPerOunce').textContent = formatNumber(data?.gold?.usdPerOunce);
+      document.getElementById('usdPerGram').textContent = `折合美元每克：${formatNumber(data?.computed?.usdPerGram)}`;
+      document.getElementById('usdChange').textContent = formatChange(data?.gold?.changeUsd);
+      document.getElementById('usdChangePercent').textContent = formatPercent(data?.gold?.changePercent);
+      document.getElementById('previousClose').textContent = formatNumber(data?.gold?.previousClose);
+      document.getElementById('goldUpdated').textContent = `黄金行情更新时间：${formatTimestamp(data?.gold?.lastUpdated)}`;
+
+      document.getElementById('usdToCny').textContent = formatNumber(data?.fx?.usdToCny, { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+      document.getElementById('usdToCnh').textContent = formatNumber(data?.fx?.usdToCnh, { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+      document.getElementById('usdToCnyTime').textContent = `更新时间：${formatTimestamp(data?.fx?.usdToCnyTimestamp)}`;
+      document.getElementById('usdToCnhTime').textContent = `更新时间：${formatTimestamp(data?.fx?.usdToCnhTimestamp)}`;
+
+      document.getElementById('cnyPerGram').textContent = formatNumber(data?.computed?.cnyPerGram);
+      document.getElementById('cnyPerOunce').textContent = formatNumber(data?.computed?.cnyPerOunce);
+
+      document.getElementById('goldSource').textContent = data?.gold?.source ?? '--';
+      document.getElementById('fxSource').textContent = data?.fx?.source ?? '--';
+    }
+
     async function loadMarketData() {
       const statusEl = document.getElementById('status');
-      try {
+      const cached = readCache();
+
+      if (cached) {
+        renderData(cached);
+        statusEl.textContent = `已显示缓存数据（时间：${formatTimestamp(cached?.fetchedAt)}），正在刷新…`;
+        statusEl.classList.remove('error');
+      } else {
         statusEl.textContent = '正在加载实时数据…';
-        const response = await fetch('/api/market-data');
-        if (!response.ok) {
-          throw new Error(`加载失败，服务器返回 ${response.status}`);
-        }
-        const data = await response.json();
+        statusEl.classList.remove('error');
+      }
 
-        document.getElementById('usdPerOunce').textContent = formatNumber(data?.gold?.usdPerOunce);
-        document.getElementById('usdPerGram').textContent = `折合美元每克：${formatNumber(data?.computed?.usdPerGram)}`;
-        document.getElementById('usdChange').textContent = formatChange(data?.gold?.changeUsd);
-        document.getElementById('usdChangePercent').textContent = formatPercent(data?.gold?.changePercent);
-        document.getElementById('previousClose').textContent = formatNumber(data?.gold?.previousClose);
-        document.getElementById('goldUpdated').textContent = `黄金行情更新时间：${formatTimestamp(data?.gold?.lastUpdated)}`;
-
-        document.getElementById('usdToCny').textContent = formatNumber(data?.fx?.usdToCny, { minimumFractionDigits: 4, maximumFractionDigits: 4 });
-        document.getElementById('usdToCnh').textContent = formatNumber(data?.fx?.usdToCnh, { minimumFractionDigits: 4, maximumFractionDigits: 4 });
-        document.getElementById('usdToCnyTime').textContent = `更新时间：${formatTimestamp(data?.fx?.usdToCnyTimestamp)}`;
-        document.getElementById('usdToCnhTime').textContent = `更新时间：${formatTimestamp(data?.fx?.usdToCnhTimestamp)}`;
-
-        document.getElementById('cnyPerGram').textContent = formatNumber(data?.computed?.cnyPerGram);
-        document.getElementById('cnyPerOunce').textContent = formatNumber(data?.computed?.cnyPerOunce);
-
-        document.getElementById('goldSource').textContent = data?.gold?.source ?? '--';
-        document.getElementById('fxSource').textContent = data?.fx?.source ?? '--';
-
-        const fetchedAt = formatTimestamp(data?.fetchedAt);
-        statusEl.textContent = `最新数据时间：${fetchedAt}`;
+      try {
+        const data = await fetchMarketDataInBrowser();
+        renderData(data);
+        saveCache(data);
+        statusEl.textContent = `最新数据时间：${formatTimestamp(data?.fetchedAt)}`;
         statusEl.classList.remove('error');
       } catch (error) {
         console.error(error);
+        if (cached) {
+          statusEl.textContent = `实时更新失败，当前展示缓存数据：${error.message}`;
+          statusEl.classList.add('error');
+          return;
+        }
         statusEl.textContent = `数据获取失败：${error.message}`;
         statusEl.classList.add('error');
       }
@@ -216,4 +422,3 @@
   </script>
 </body>
 </html>
-

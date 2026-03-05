@@ -1,143 +1,79 @@
 # gold-price
 
-一个基于 **Bun + Hono + TypeScript** 的实时金价看板项目，提供：
+一个可直接发布的单页静态看板，核心文件是 `public/index.html`。
 
-- 黄金现货（美元/盎司）
-- 美元兑人民币汇率（USD/CNY、USD/CNH）
-- 自动换算人民币克价、盎司价
+页面会在浏览器中直接请求公开数据源并渲染：
+- 黄金现货（USD/oz）
+- USD/CNY 与 USD/CNH
+- 人民币克价与盎司价（前端计算）
 
-前端为单页静态页面（`public/index.html`），默认每 60 秒自动刷新一次数据。
+## 当前模式
 
-## 核心特性
+- 单 HTML 文件：样式和脚本都内联在 `public/index.html`
+- 无后端依赖：不需要 `/api/market-data`
+- 自动刷新：默认每 60 秒拉取一次
+- 多级降级：主源失败后自动切换备用源，并使用本地缓存兜底
 
-- 双源金价：主源 `proxy.kitco.com`，失败时自动回退到 `api.gold-api.com`
-- 汇率来源：`tw.rter.info`
-- 后端接口：`GET /api/market-data`
-- 统一返回金价、汇率和计算结果，便于前端直接展示
+## 数据源
 
-## 技术栈
+- 黄金主源：`https://proxy.kitco.com/getPM?symbol=AU&currency=USD`
+- 黄金备用：`https://api.gold-api.com/price/XAU`
+- 汇率主源：`https://open.er-api.com/v6/latest/USD`
+- 汇率备用：`https://api.exchangerate.fun/latest?base=USD`
+- 汇率 CDN 兜底：`https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json`
 
-- Runtime：Bun
-- Server：Hono
-- Language：TypeScript（ESM）
-- Frontend：Vanilla HTML/CSS/JS
-- Test：bun:test
+## 本地预览
 
-## 快速开始
-
-### 1) 安装依赖
-
-```bash
-bun install
-```
-
-### 2) 本地开发
+推荐用本地 HTTP 服务（避免 `file://` 跨域限制）：
 
 ```bash
-bun run dev
+python3 -m http.server 8080
 ```
 
-访问：`http://localhost:3000`
+打开：`http://localhost:8080/public/`
 
-### 3) 生产启动
+## GitHub Pages 自动发布
 
-```bash
-bun start
-```
+仓库已包含 workflow：`.github/workflows/deploy-pages.yml`。
 
-## 常用命令
+该 workflow 会在以下情况触发：
+- push 到 `single-page`
+- push 到 `main`
+- 手动触发（`workflow_dispatch`）
 
-```bash
-# 测试
-bun test
+### 一次性配置
 
-# TypeScript 类型检查
-bunx tsc --noEmit
-```
+1. 进入 GitHub 仓库 `Settings` -> `Pages`
+2. 在 `Build and deployment` 中将 `Source` 设置为 `GitHub Actions`
 
-## 接口说明
+### 触发发布
 
-### `GET /api/market-data`
+- 推送到 `single-page` 或 `main` 分支会自动触发发布
+- 也可在 Actions 页面手动运行 `workflow_dispatch`
 
-返回结构（示意）：
+发布后页面地址通常为：
 
-```json
-{
-  "gold": {
-    "usdPerOunce": 2650.5,
-    "lastUpdated": "...",
-    "changeUsd": 12.3,
-    "changePercent": 0.47,
-    "previousClose": 2638.2,
-    "source": "..."
-  },
-  "fx": {
-    "usdToCny": 7.24,
-    "usdToCnyTimestamp": "...",
-    "usdToCnh": 7.25,
-    "usdToCnhTimestamp": "...",
-    "source": "..."
-  },
-  "computed": {
-    "cnyPerGram": 616.8,
-    "gramsPerOunce": 31.1034768,
-    "usdPerGram": 85.2,
-    "cnyPerOunce": 19188.6
-  },
-  "fetchedAt": "2026-03-05T01:54:00.000Z"
-}
-```
+`https://<github-username>.github.io/<repo-name>/`
 
-失败时返回：`502` + `{"error":"Failed to load market data"}`
+## 注意事项
 
-## Docker 部署
+- 页面是纯前端直连第三方 API，若第三方 CORS 或可用性波动，页面数据会受影响。
+- 代码内已实现多源降级和本地缓存，但不保证第三方服务长期稳定。
+- 推荐通过 HTTP 预览（如 `python3 -m http.server`），不要依赖 `file://` 直接打开。
 
-### 构建镜像
+## 当前仓库保留内容
 
-```bash
-docker build -t gold-price:latest .
-```
-
-### 使用 compose 启动
-
-```bash
-docker compose up -d
-```
-
-默认端口映射：`6888:3000`
-
-## deploy.sh 一键部署
-
-项目包含 `deploy.sh`，支持从本地构建镜像并上传到远端部署。
-
-1) 在项目根目录创建并配置 `.env`（已被 `.gitignore` 排除）：
-
-```dotenv
-DEPLOY_HOST=your-server-host
-DEPLOY_USER=your-ssh-user
-DEPLOY_PORT=22
-DEPLOY_REMOTE_DIR=/vol1/1000/projects/gold-price
-```
-
-2) 执行：
-
-```bash
-./deploy.sh
-```
-
-如需覆盖默认值，可使用参数（如 `--host`、`--remote-dir` 等）。
+这是一个精简后的静态发布仓库，核心只保留：
+- `public/index.html`
+- `.github/workflows/deploy-pages.yml`
+- `README.md`
 
 ## 目录结构
 
 ```text
-src/
-  server.ts
-  market-data.ts
-  types.ts
-  __tests__/
 public/
   index.html
-deploy.sh
-docker-compose.yaml
-Dockerfile
+.github/
+  workflows/
+    deploy-pages.yml
 ```
